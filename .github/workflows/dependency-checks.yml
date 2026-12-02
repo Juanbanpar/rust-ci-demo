@@ -1,0 +1,67 @@
+name: Rust dependency checks
+
+on:
+  workflow_call:
+    inputs:
+      sbom:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  dependencies:
+    name: Vulnerability audit, license audit and SBOM
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      RUSTUP_TOOLCHAIN: ${{ vars.RUST_STABLE || 'stable' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-deny@0.22.2
+      - name: Audit RustSec advisories and dependency licenses
+        run: |
+          git ls-files --error-unmatch Cargo.lock >/dev/null
+          cargo deny --locked --workspace --all-features check advisories licenses
+          if [[ -f fuzz/Cargo.toml ]]; then
+            git ls-files --error-unmatch fuzz/Cargo.lock >/dev/null
+            cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml \
+              --locked --workspace --all-features check advisories licenses
+          fi
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        if: inputs.sbom
+        with:
+          tool: cargo-cyclonedx@0.5.10
+      - name: Generate CycloneDX workspace SBOMs
+        if: inputs.sbom
+        run: |
+          cargo cyclonedx --format json --spec-version 1.5 --target all --all-features \
+            --override-filename ci-rust.cdx
+          git diff --exit-code HEAD -- Cargo.lock
+          find . \( -name .git -o -name target \) -prune -o \
+            -type f -name 'ci-rust.cdx.json' -print0 | sort -z > "$RUNNER_TEMP/sbom-files"
+          test -s "$RUNNER_TEMP/sbom-files"
+          mkdir "$RUNNER_TEMP/sbom"
+          tar -czf "$RUNNER_TEMP/sbom/cyclonedx-sbom.tar.gz" --null -T "$RUNNER_TEMP/sbom-files"
+          cd "$RUNNER_TEMP/sbom"
+          sha256sum cyclonedx-sbom.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.sbom
+        with:
+          name: cyclonedx-sbom
+          path: ${{ runner.temp }}/sbom/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 30
