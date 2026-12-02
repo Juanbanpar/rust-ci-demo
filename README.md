@@ -1,8 +1,8 @@
 # Rust CI for GitHub Actions
 
 [![Build with Cargo](https://img.shields.io/badge/build-Cargo-dea584?logo=rust)](#run-the-demo)
-[![Rust CI status](https://github.com/OWNER/REPOSITORY/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/REPOSITORY/actions/workflows/ci.yml)
-[![Latest release](https://img.shields.io/github/v/release/OWNER/REPOSITORY?label=release)](https://github.com/OWNER/REPOSITORY/releases/latest)
+[![Rust CI status](https://github.com/Juanbanpar/rust-ci-demo/actions/workflows/ci.yml/badge.svg)](https://github.com/Juanbanpar/rust-ci-demo/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/Juanbanpar/rust-ci-demo?label=release)](https://github.com/Juanbanpar/rust-ci-demo/releases/latest)
 
 A small Rust CLI that turns text into a URL slug and demonstrates the CI workflows.
 
