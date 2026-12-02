@@ -1,0 +1,223 @@
+name: Rust CI
+
+on:
+  pull_request:
+  merge_group:
+    types: [checks_requested]
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      maintenance_only:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: ${{ vars.RUST_STABLE || 'stable' }}
+  RUST_NIGHTLY: nightly-2026-11-25
+
+jobs:
+  native:
+    name: Tests (${{ matrix.os }})
+    if: ${{ !inputs.maintenance_only }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      GENERATE_COVERAGE: ${{ github.event_name != 'push' || github.ref_type != 'tag' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          components=()
+          if [[ "$RUNNER_OS" == 'Linux' ]]; then
+            components+=(--component 'rustfmt,clippy')
+            if [[ "$GENERATE_COVERAGE" == 'true' ]]; then
+              components+=(--component llvm-tools)
+            fi
+          fi
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update "${components[@]}"
+      - name: Check formatting
+        if: runner.os == 'Linux'
+        run: |
+          cargo fmt --all -- --check
+          if [[ -f fuzz/Cargo.toml ]]; then
+            cargo fmt --manifest-path fuzz/Cargo.toml --all -- --check
+          fi
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: github.ref_type != 'tag'
+        with:
+          key: ${{ matrix.os }}
+          cache-bin: false
+          save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch && github.ref_type == 'branch' }}
+      - name: Clippy
+        if: runner.os == 'Linux'
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Install cargo-llvm-cov
+        if: runner.os == 'Linux' && env.GENERATE_COVERAGE == 'true'
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-llvm-cov@0.9.2
+      - name: Test, including doctests
+        id: linux_tests
+        if: runner.os == 'Linux'
+        run: |
+          if [[ "$GENERATE_COVERAGE" == 'true' ]]; then
+            # Keep profiles and instrumented objects out of the Cargo cache.
+            export CARGO_TARGET_DIR="$RUNNER_TEMP/coverage-target"
+            export CARGO_BUILD_BUILD_DIR="$CARGO_TARGET_DIR"
+            coverage_env=$(cargo llvm-cov show-env --sh --no-cfg-coverage)
+            eval "$coverage_env"
+          fi
+
+          cargo test --locked --workspace
+
+          if [[ "$GENERATE_COVERAGE" == 'true' ]]; then
+            profiles=("$CARGO_TARGET_DIR"/*.profraw)
+            if [[ ! -f "${profiles[0]}" ]]; then
+              echo 'Coverage report skipped because the test run produced no LLVM profiles.' >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+
+            report_dir="$RUNNER_TEMP/coverage"
+            cargo llvm-cov report --locked --workspace --html --output-dir "$report_dir"
+            cargo llvm-cov report --locked --workspace --lcov |
+              awk -v prefix="SF:$(pwd -P)/" '
+                index($0, prefix) == 1 { $0 = "SF:" substr($0, length(prefix) + 1) }
+                { print }
+              ' > "$report_dir/lcov.info"
+            echo 'coverage_generated=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Upload code coverage
+        if: steps.linux_tests.outputs.coverage_generated == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-coverage
+          path: ${{ runner.temp }}/coverage/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+      - name: Test native targets
+        if: runner.os != 'Linux'
+        run: cargo test --locked --workspace --tests
+
+  dependencies:
+    name: Dependency checks
+    uses: ./.github/workflows/dependency-checks.yml
+    with:
+      sbom: ${{ !inputs.maintenance_only && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+
+  miri:
+    name: Miri
+    if: github.event_name != 'push' || github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install nightly Rust with Miri
+        run: rustup toolchain install "$RUST_NIGHTLY" --profile minimal --no-self-update --component miri,rust-src
+      - name: Run unit and integration tests under Miri
+        run: cargo "+$RUST_NIGHTLY" miri test --locked --workspace --tests
+
+  fuzz:
+    name: Fuzzing
+    if: github.event_name != 'push' || github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check for a cargo-fuzz workspace
+        id: harness
+        run: |
+          if [[ -f fuzz/Cargo.toml ]]; then
+            git ls-files --error-unmatch fuzz/Cargo.lock >/dev/null
+            echo 'present=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'Fuzzing skipped. Add fuzz/Cargo.toml and at least one cargo-fuzz target.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Install nightly Rust
+        if: steps.harness.outputs.present == 'true'
+        run: rustup toolchain install "$RUST_NIGHTLY" --profile minimal --no-self-update
+      - name: Install the verified cargo-fuzz binary
+        if: steps.harness.outputs.present == 'true'
+        env:
+          FUZZ_VERSION: '0.13.2'
+          FUZZ_SHA256: b5b704018b63e0f151c17a057ac53b5111e1db545d1b9f72fee79f08a545931c
+        run: |
+          cd "$RUNNER_TEMP"
+          archive="cargo-fuzz-${FUZZ_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            --proto '=https' --proto-redir '=https' --output "$archive" \
+            "https://github.com/rust-fuzz/cargo-fuzz/releases/download/$FUZZ_VERSION/$archive"
+          printf '%s  %s\n' "$FUZZ_SHA256" "$archive" | sha256sum --check --strict
+          mkdir cargo-fuzz-bin
+          tar -xzf "$archive" -C cargo-fuzz-bin cargo-fuzz
+          echo "$RUNNER_TEMP/cargo-fuzz-bin" >> "$GITHUB_PATH"
+      - name: Run all fuzz targets with a time budget
+        id: fuzz_run
+        if: steps.harness.outputs.present == 'true'
+        env:
+          FUZZ_SECONDS: ${{ github.event_name == 'workflow_dispatch' && '120' || '15' }}
+          DEBUGINFOD_URLS: '' # Use local debug info when symbolizing fuzz results.
+        run: |
+          export RUSTUP_TOOLCHAIN="$RUST_NIGHTLY"
+          cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 >/dev/null
+          cargo fuzz list > "$RUNNER_TEMP/fuzz-targets"
+          if [[ ! -s "$RUNNER_TEMP/fuzz-targets" ]]; then
+            echo '::error::fuzz/Cargo.toml exists but no fuzz targets were found.'
+            exit 1
+          fi
+          result=0
+          while IFS= read -r target; do
+            echo "::group::Fuzz target $target"
+            cargo fuzz run --target x86_64-unknown-linux-gnu --codegen-units 16 "$target" \
+              -- "-max_total_time=$FUZZ_SECONDS" -timeout=10 || result=1
+            echo '::endgroup::'
+          done < "$RUNNER_TEMP/fuzz-targets"
+          git diff --exit-code HEAD -- fuzz/Cargo.lock
+          exit "$result"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() && steps.fuzz_run.outcome == 'failure'
+        with:
+          name: fuzz-crash-inputs
+          path: fuzz/artifacts/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  ci_passed:
+    name: Rust CI passed
+    if: >-
+      always() &&
+      (github.event_name == 'pull_request' || github.event_name == 'merge_group' ||
+      (github.event_name == 'push' && github.ref_type == 'tag'))
+    needs: [native, dependencies, miri, fuzz]
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require every CI job to succeed
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: jq -e 'length == 4 and all(. == "success")' <<< "$RESULTS"
