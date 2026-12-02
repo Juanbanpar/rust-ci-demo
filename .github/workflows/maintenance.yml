@@ -1,0 +1,14 @@
+name: Rust maintenance
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  maintenance:
+    name: Audit dependencies, run Miri and fuzz
+    uses: ./.github/workflows/ci.yml
+    with:
+      maintenance_only: true
