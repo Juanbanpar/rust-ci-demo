@@ -1,0 +1,23 @@
+[package]
+name = "rust-ci-demo-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+rust-ci-demo = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "slugify"
+path = "fuzz_targets/slugify.rs"
+test = false
+doc = false
+bench = false

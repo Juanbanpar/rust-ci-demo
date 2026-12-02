@@ -1,0 +1,23 @@
+# Example policy for an MIT/Apache-2.0-style project. Review it before adopting.
+[advisories]
+yanked = "deny"
+
+[licenses]
+include-dev = true
+unused-allowed-license = "allow"
+unused-license-exception = "allow"
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+[[licenses.exceptions]]
+name = "libfuzzer-sys"
+allow = ["NCSA"]

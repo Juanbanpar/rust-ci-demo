@@ -1,0 +1,9 @@
+[package]
+name = "rust-ci-demo"
+version = "0.1.0"
+edition = "2024"
+description = "A small slug generator for demonstrating Rust CI"
+license = "MIT"
+
+[workspace]
+exclude = ["fuzz"]
