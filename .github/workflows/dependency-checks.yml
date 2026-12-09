@@ -27,7 +27,7 @@ jobs:
           persist-credentials: false
       - name: Install Rust
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
         with:
           tool: cargo-deny@0.22.2
       - name: Audit RustSec advisories and dependency licenses
@@ -39,7 +39,7 @@ jobs:
             cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml \
               --locked --workspace --all-features check advisories licenses
           fi
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
         if: inputs.sbom
         with:
           tool: cargo-cyclonedx@0.5.10
